@@ -324,10 +324,14 @@ export function DailyLogEditForm({ state, log, editDailyLog, close }: { state: A
  * complaint: she could not tell whether he had not written it or the app was
  * not showing it.
  */
-export function DailyLogDetail({ state, log, role, editDailyLog, removeDailyLog, addDailyLogPhotos, openSheet }: { state: AppState; log: DailyLog; role: Role; editDailyLog?: (log: DailyLog) => void; removeDailyLog?: (logId: string) => void; addDailyLogPhotos?: (dailyLogId: string, files: File[]) => void; openSheet?: (sheet: { title: string; content: React.ReactNode } | null) => void }) {
+export function DailyLogDetail({ state, log, role, userId, editDailyLog, removeDailyLog, addDailyLogPhotos, openSheet }: { state: AppState; log: DailyLog; role: Role; userId?: string; editDailyLog?: (log: DailyLog) => void; removeDailyLog?: (logId: string) => void; addDailyLogPhotos?: (dailyLogId: string, files: File[]) => void; openSheet?: (sheet: { title: string; content: React.ReactNode } | null) => void }) {
   const [confirming, setConfirming] = useState(false);
   const media = state.dailyLogMedia.filter((item) => item.dailyLogId === log.id);
   const lines = materialsUsedOnLog(state.transactions, log);
+  // Managers edit anyone's log; everyone else edits only the one they filed.
+  // userId is optional so the older callers and tests still render.
+  const ownsLog = !!userId && log.submittedByUserId === userId;
+  const canEditThisLog = !!editDailyLog && (canManage(role) || ownsLog);
   const field = (label: string, value?: string) => (
     <div key={label}>
       <label className="fld">{label}</label>
@@ -375,8 +379,12 @@ export function DailyLogDetail({ state, log, role, editDailyLog, removeDailyLog,
         <p className="tiny muted">For photos that did not go up with the log. Stay on this screen until the banner at the top clears.</p>
       </div>}
     </section>
-    {canManage(role) && (editDailyLog || (removeDailyLog && canAdmin(role))) && <section className="card">
-      {editDailyLog && openSheet && <button className="btn line block" onClick={() => openSheet({ title: `Edit — ${siteName(state, log.siteId)}`, content: <DailyLogEditForm state={state} log={log} editDailyLog={editDailyLog} close={() => openSheet(null)} /> })}>Edit this log</button>}
+    {(canEditThisLog || (removeDailyLog && canAdmin(role))) && <section className="card">
+      {canEditThisLog && openSheet && editDailyLog && <button className="btn line block" onClick={() => openSheet({ title: `Edit — ${siteName(state, log.siteId)}`, content: <DailyLogEditForm state={state} log={log} editDailyLog={editDailyLog} close={() => openSheet(null)} /> })}>Edit this log</button>}
+      {/* Crew edit their own entry and nobody else’s (Tara, 27 Nov). The same
+          rule is enforced in the database by "crew updates own daily logs",
+          so hiding the button is a courtesy, not the control. */}
+      {canEditThisLog && !canManage(role) && <p className="tiny muted">You can correct your own log. The date, job and service stay as they are — ask a manager if one of those is wrong.</p>}
       {removeDailyLog && canAdmin(role) && !confirming && <button className="btn line block" onClick={() => setConfirming(true)}>Delete this log</button>}
       {/* The photo count is spelled out because deleting the row takes its
           media with it - daily_log_media cascades - and that is not obvious
@@ -420,10 +428,17 @@ function LogMaterials({ state, role, userId, submitTransactions, submitDailyLog,
   const materials = visibleMaterials.filter((material) => !query || material.name.toLowerCase().includes(query.toLowerCase()));
   const total = Object.values(cart).reduce((sum, qty) => sum + qty, 0);
   const [logMonth, setLogMonth] = useState("");
+  const [onlyMine, setOnlyMine] = useState(false);
   const sortedLogs = [...state.dailyLogs].sort((a, b) => b.date.localeCompare(a.date));
-  const recentLogs = canManage(role)
-    ? sortedLogs.filter((log) => !logMonth || log.date.slice(0, 7) === logMonth).slice(0, 50)
-    : sortedLogs.filter((log) => log.submittedByUserId === userId).slice(0, 5);
+  // Everyone sees every log, crew included (Tara's 25 Nov markup). This was
+  // never a security boundary: "daily logs readable by team" is
+  // auth.uid() is not null, so every signed-in phone already downloaded every
+  // row and the app simply hid the ones that were not yours. "Only mine"
+  // keeps a crew member's own entries one tap away.
+  const recentLogs = sortedLogs
+    .filter((log) => !logMonth || log.date.slice(0, 7) === logMonth)
+    .filter((log) => !onlyMine || log.submittedByUserId === userId)
+    .slice(0, 50);
   const selectedSite = state.sites.find((item) => item.id === siteId);
   const sortedSites = jobChoices(state.sites, siteId).sort((a, b) => a.name.localeCompare(b.name));
   const canSubmit = serviceRequired(siteId, serviceId) && total > 0 && workCompleted.trim() && toDoNextTime.trim() && completedByUserId;
@@ -457,7 +472,7 @@ function LogMaterials({ state, role, userId, submitTransactions, submitDailyLog,
     setSiteId(site.id);
     setNewSite("");
   };
-  const historySection = <section className="card" id="wz-daily-log-history"><div className="sec-h"><h3>{canManage(role) ? "All daily logs" : "Your recent daily logs"}</h3><div className="row-action">{state.dailyLogMedia.length > 0 && <button className="link" onClick={() => openSheet({ title: "All daily log photos", content: <AllDailyLogPhotos state={state} /> })}>All photos ({state.dailyLogMedia.length})</button>}{recentLogs.length > 0 && <button className="link" onClick={() => printDailyLogs(state, recentLogs)}>Export</button>}</div></div>{canManage(role) && <><label className="fld">{logMonth ? "Month" : "Month (showing all)"}</label><input className="in" type="month" value={logMonth} onChange={(event) => setLogMonth(event.target.value)} /></>}{recentLogs.length ? recentLogs.map((log) => <div className="line-item" key={log.id} style={{ cursor: "pointer" }} onClick={() => openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> })}><div className="mid"><b>{siteName(state, log.siteId)}</b><div className="tiny muted">{formatDate(log.date)} · {serviceName(state, log.serviceId)} · {userName(state, log.completedByUserId)}</div><div className="tiny muted">{log.workCompleted}</div><DailyLogMediaLinks media={state.dailyLogMedia.filter((item) => item.dailyLogId === log.id)} /></div><button className="btn line sm" onClick={(event) => { event.stopPropagation(); openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> }); }}>Open</button></div>) : <p className="tiny muted">{logMonth ? "Nothing logged for this month." : "No daily logs yet."}</p>}</section>;
+  const historySection = <section className="card" id="wz-daily-log-history"><div className="sec-h"><h3>All daily logs</h3><div className="row-action">{state.dailyLogMedia.length > 0 && <button className="link" onClick={() => openSheet({ title: "All daily log photos", content: <AllDailyLogPhotos state={state} /> })}>All photos ({state.dailyLogMedia.length})</button>}{recentLogs.length > 0 && <button className="link" onClick={() => printDailyLogs(state, recentLogs)}>Export</button>}</div></div><label className="fld">{logMonth ? "Month" : "Month (showing all)"}</label><input className="in" type="month" value={logMonth} onChange={(event) => setLogMonth(event.target.value)} /><div className="chips"><Chip on={!onlyMine} onClick={() => setOnlyMine(false)}>Everyone</Chip><Chip on={onlyMine} onClick={() => setOnlyMine(true)}>Only mine</Chip></div>{recentLogs.length ? recentLogs.map((log) => <div className="line-item" key={log.id} style={{ cursor: "pointer" }} onClick={() => openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} userId={userId} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> })}><div className="mid"><b>{siteName(state, log.siteId)}</b><div className="tiny muted">{formatDate(log.date)} · {serviceName(state, log.serviceId)} · {userName(state, log.completedByUserId)}</div><div className="tiny muted">{log.workCompleted}</div><DailyLogMediaLinks media={state.dailyLogMedia.filter((item) => item.dailyLogId === log.id)} /></div><button className="btn line sm" onClick={(event) => { event.stopPropagation(); openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} userId={userId} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> }); }}>Open</button></div>) : <p className="tiny muted">{logMonth ? "Nothing logged for this month." : "No daily logs yet."}</p>}</section>;
   const entryForm = <>
     <section className="card"><label className="fld">Date</label><input className="in" type="date" value={logDate} max={todayKey()} onChange={(event) => setLogDate(event.target.value)} /><label className="fld">Job site</label><select className="in" value={siteId ?? ""} onChange={(event) => setSiteId(event.target.value)}>{!siteId && <option value="">Choose a job site</option>}{sortedSites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select><div className="row-action"><input className="in" value={newSite} onChange={(event) => setNewSite(event.target.value)} placeholder="+ Add job site" /><button className="btn line sm" onClick={addSite}>Add</button></div>{selectedSite?.driveFolderUrl && <a className="tiny" href={selectedSite.driveFolderUrl} target="_blank" rel="noreferrer">Job details / site plans →</a>}<label className="fld">Service</label><div className="selrow">{[...state.services].sort((a, b) => a.name.localeCompare(b.name)).map((service) => <button key={service.id} className={`sopt ${serviceId === service.id ? "on" : ""}`} onClick={() => setServiceId(service.id)}>{service.name}</button>)}</div></section>
     <section className="card"><h3>Daily log</h3><label className="fld">Quantity of materials installed</label><textarea className="in" value={materialsInstalled} onChange={(event) => setMaterialsInstalled(event.target.value)} placeholder="Square feet / linear feet, optional" /><label className="fld">Work completed*</label><textarea className="in" value={workCompleted} onChange={(event) => setWorkCompleted(event.target.value)} /><label className="fld">Challenges</label><textarea className="in" value={challenges} onChange={(event) => setChallenges(event.target.value)} placeholder="Optional" /><label className="fld">Weather</label><input className="in" value={weather} onChange={(event) => setWeather(event.target.value)} placeholder="Optional — e.g. rain all afternoon" /><label className="fld">To do next time*</label><textarea className="in" value={toDoNextTime} onChange={(event) => setToDoNextTime(event.target.value)} /><label className="fld">Completed by</label><select className="in" value={completedByUserId} onChange={(event) => setCompletedByUserId(event.target.value)}>{activeUsers.map((item) => <option key={item.id} value={item.id}>{item.name}{item.orgRole ? ` — ${item.orgRole}` : ""}</option>)}</select><label className="fld">Photos &amp; video</label><div className="file-picker"><input className="in" type="file" accept="image/*,video/*" multiple onChange={(event) => { setPhotos((current) => [...current, ...Array.from(event.target.files ?? [])]); event.target.value = ""; }} /><p className="tiny muted">Optional. Add as many as you like, up to 50MB each. They upload after you submit — stay on this screen until the banner at the top clears, or they will not be attached.</p>{photos.map((file, index) => <div className="line-item" key={`${file.name}-${index}`}><div className="mid"><b>{file.name}</b><div className="tiny muted">{(file.size / 1024 / 1024).toFixed(1)} MB</div></div><button className="btn line sm" onClick={() => setPhotos((current) => current.filter((_, i) => i !== index))}>Remove</button></div>)}</div></section>
@@ -481,7 +496,7 @@ function LogMaterials({ state, role, userId, submitTransactions, submitDailyLog,
     <button className="btn good block" disabled={!canSubmit} onClick={submit}>Submit daily log ({total} {total === 1 ? "unit" : "units"})</button>
     {!canSubmit && missingForSubmit.length > 0 && <p className="tiny muted">Still needed: {missingForSubmit.join(", ")}.</p>}
   </>;
-  return <><InventorySegments activeTab="log" setTab={setTab} />{canManage(role) && <a className="tiny muted" href="#wz-daily-log-history">Jump to all daily logs ↓</a>}{entryForm}{historySection}</>;
+  return <><InventorySegments activeTab="log" setTab={setTab} /><a className="tiny muted" href="#wz-daily-log-history">Jump to all daily logs ↓</a>{entryForm}{historySection}</>;
 }
 
 function Tools({ state, role, userId, openSheet, saveTool, retireRecord }: { state: AppState; role: Role; userId: string; openSheet: (sheet: { title: string; content: React.ReactNode } | null) => void; saveTool: (tool: ToolItem, message?: string) => void; retireRecord?: RetireRecord }) {

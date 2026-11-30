@@ -123,10 +123,15 @@ describe("opening a submitted daily log", () => {
 });
 
 /**
- * Editing and deleting, added 20 November. The one that matters is that a crew
- * member is never offered either: `updateDailyLog` throws "only a manager can
- * change a daily log" on an empty result, so a crew tap would patch the list
- * on screen and then fail against the database.
+ * Editing and deleting, added 20 November.
+ *
+ * Superseded in part on 27 November: crew may now edit the log they filed
+ * themselves, so "a crew member is never offered either" is no longer the
+ * rule. These cases render without a userId, which is a viewer who does not
+ * own the log, and that is still offered nothing. The ownership cases live in
+ * crewEditsOwnLog.test.tsx.
+ *
+ * Delete is unchanged and still admin-only.
  */
 describe("editing and deleting a log", () => {
   const noop = () => {};
@@ -154,7 +159,7 @@ describe("editing and deleting a log", () => {
     expect(labels).not.toContain("Delete this log");
   });
 
-  it("offers neither to a crew member", () => {
+  it("offers neither to a crew member who does not own the log", () => {
     const labels = asRole("crew");
     expect(labels).not.toContain("Edit this log");
     expect(labels).not.toContain("Delete this log");
