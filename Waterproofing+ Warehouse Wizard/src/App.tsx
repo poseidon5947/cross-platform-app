@@ -101,6 +101,7 @@ import {
   unarchivedJobs,
 } from "./domain/business";
 import { mediaUploadSummary, uploadAllMedia, type MediaUploadProgress } from "./domain/mediaUpload";
+import { drainPendingMedia, indexedDbPendingMediaStore, memoryPendingMediaStore, pendingMediaNotice, pendingMediaSupported, savePendingMedia } from "./data/pendingMedia";
 import { removeDailyLogEntry } from "./domain/business";
 import { isSupabaseConfigured, supabase } from "./integrations/supabase";
 import type { AppState, Category, DailyLog, ProjectLoadIn, ProjectLoadInItem, MaintenanceRequest, MaintenanceTargetType, Material, MaterialUnit, PointsEvent, Role, ServiceId, Site, TaskFrequency, ToolCondition, ToolItem, Transaction, Truck, TruckLog, TruckTask, TxType, User, OfflineCommand, TruckFile } from "./types";
@@ -262,6 +263,16 @@ export function App() {
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   // Non-null exactly while photos are going up, so the screen can say so.
   const [mediaUpload, setMediaUpload] = useState<MediaUploadProgress | null>(null);
+  // Photos already on disk that the server does not have yet.
+  const [pendingPhotos, setPendingPhotos] = useState(0);
+  const drainRef = useRef<(() => Promise<number>) | null>(null);
+  // A browser with no IndexedDB (a locked-down work profile, private mode on
+  // some builds) still works - it just cannot carry photos across a restart,
+  // which is what it did before this existed.
+  const pendingMedia = useMemo(
+    () => (pendingMediaSupported() ? indexedDbPendingMediaStore : memoryPendingMediaStore()),
+    [],
+  );
   const goToFocus = (nextTab: Tab, focus: string) => { setTab(nextTab); setFocusTarget(focus); };
   const { showToast } = useToast();
   const [confetti, setConfetti] = useState(false);
@@ -387,6 +398,24 @@ export function App() {
     window.addEventListener("beforeunload", hold);
     return () => window.removeEventListener("beforeunload", hold);
   }, [mediaUpload]);
+
+  /**
+   * Photos left on the phone go up by themselves - when the app is opened and
+   * again the moment the signal comes back. This is what makes a log filed in
+   * a parkade arrive complete without anybody remembering to go back for it.
+   *
+   * Held in a ref because the handler is defined below the loading and
+   * sign-in returns, and a hook cannot live down there.
+   */
+  useEffect(() => {
+    if (!sessionUserId) return;
+    const run = () => { void drainRef.current?.(); };
+    // A moment to let the sign-in settle and the log rows land, or the first
+    // sweep fails every foreign key and achieves nothing.
+    const timer = setTimeout(run, 2000);
+    window.addEventListener("online", run);
+    return () => { clearTimeout(timer); window.removeEventListener("online", run); };
+  }, [sessionUserId]);
 
   const notify = (message: string) => showToast(message, /failed|could not|delete failed|sync failed/i.test(message) ? "bad" : /offline|queued|pending/i.test(message) ? "warn" : "good");
 
@@ -903,20 +932,66 @@ export function App() {
     // weak signal there was a long silent gap where the app looked idle and he
     // left the screen - which is exactly what kills the uploads.
     setMediaUpload({ done: 0, total: files.length, failed: 0 });
+    // On disk before a single byte is sent. Everything after this point can
+    // fail - the signal, the tab being closed, the log still sitting in the
+    // offline queue - without the photos being lost, because they are no
+    // longer only in memory. This is the fix for "the crew can't add any
+    // photos": nothing was rejecting them, they were being dropped before
+    // they were ever sent.
+    const saved = await savePendingMedia(pendingMedia, dailyLogId, files);
+    setPendingPhotos((count) => count + saved.length);
     try {
+      // Still three at a time with one retry - that is what cut Jesse's ten
+      // photos from two minutes to forty seconds. The difference now is that
+      // each one is removed from the phone only once the server has it.
       const { failures } = await uploadAllMedia(
-        files,
-        (file) => uploadDailyLogMedia(dailyLogId, file, currentUser.id),
+        saved,
+        async (item) => {
+          await uploadDailyLogMedia(item.dailyLogId, item.file, currentUser.id);
+          await pendingMedia.remove(item.id);
+        },
         { onProgress: setMediaUpload },
       );
-      notify(mediaUploadSummary(files.length, failures));
+      setPendingPhotos((count) => Math.max(0, count - (saved.length - failures.length)));
+      notify(failures.length ? pendingMediaNotice(failures.length) : mediaUploadSummary(files.length, []));
     } finally {
-      // Clears on the way out whatever happened, or the banner would tell the
-      // crew their photos are still going up for the rest of the session.
       setMediaUpload(null);
     }
     invalidateRemote();
   };
+
+  /** Drain with the progress banner up, for an upload the person just started. */
+  const uploadPendingWithBanner = async (total: number) => {
+    setMediaUpload({ done: 0, total, failed: 0 });
+    try {
+      const { uploaded, pending } = await drainPendingMedia(
+        pendingMedia,
+        (dailyLogId, file) => uploadDailyLogMedia(dailyLogId, file, currentUser.id),
+        { onProgress: (done, count) => setMediaUpload({ done, total: count, failed: 0 }) },
+      );
+      setPendingPhotos(pending);
+      notify(pending === 0 ? mediaUploadSummary(uploaded, []) : pendingMediaNotice(pending));
+    } finally {
+      setMediaUpload(null);
+    }
+    invalidateRemote();
+  };
+
+  /**
+   * Send anything still on the phone. Safe to call at any time: a photo whose
+   * log has not reached the server yet simply fails the foreign key and is
+   * kept for next time.
+   */
+  const drainPending = async () => {
+    const { pending } = await drainPendingMedia(
+      pendingMedia,
+      (dailyLogId, file) => uploadDailyLogMedia(dailyLogId, file, currentUser.id),
+    );
+    setPendingPhotos(pending);
+    if (pending === 0) invalidateRemote();
+    return pending;
+  };
+  drainRef.current = drainPending;
 
   /**
    * Attach photos to a log that already exists.
@@ -931,7 +1006,12 @@ export function App() {
    */
   const addDailyLogPhotos = (dailyLogId: string, files: File[]) => {
     if (!files.length) return;
-    if (!remoteMode || !navigator.onLine) return notify("Photos need a connection. Try again once you are back on signal.");
+    if (!remoteMode) return notify("Photos need the live database.");
+    // navigator.onLine used to refuse the whole thing here. It reports false
+    // on a flaky mobile connection even when a request would go through, and
+    // this is the screen people reach for precisely when the signal is poor,
+    // so a refusal was worse than an attempt. The files are on disk either
+    // way now, so the attempt costs nothing and is retried by itself.
     void attachDailyLogFiles(dailyLogId, files);
   };
 
@@ -966,29 +1046,40 @@ export function App() {
       pointsEvents: createdEvent ? [createdEvent, ...current.pointsEvents] : current.pointsEvents,
       offlineQueue: queueNow ? [...current.offlineQueue, queueItem] : current.offlineQueue,
     }), queueNow ? "Daily log saved offline. It will sync when connection returns." : "Daily log submitted");
+    // Straight to disk, whichever way the log itself goes. The log id is
+    // minted above and replayed against the same primary key, so these are
+    // already pointing at the right row even while it sits in the queue.
+    const photosOnDisk = files.length
+      ? savePendingMedia(pendingMedia, createdLog.id, files).then((saved) => {
+          setPendingPhotos((count) => count + saved.length);
+        })
+      : Promise.resolve();
+
     if (remoteMode && !queueNow) {
       // Only a failed insert is queued. Once the row is in, a points hiccup must
       // not replay the whole command and credit the pool a second time.
       insertDailyLog(createdLog).then(
         () => {
-          if (files.length) void attachDailyLogFiles(createdLog.id, files);
+          if (files.length) void photosOnDisk.then(() => uploadPendingWithBanner(files.length));
           return (poolDelta > 0 ? addToCrewPool(poolDelta) : createdEvent ? persistPoints([createdEvent]) : Promise.resolve())
             .then(invalidateRemote)
             .catch((err) => notify(`Daily log points sync failed: ${err.message}`));
         },
         () => {
-          // The queue is JSON in localStorage and a File will not survive it,
-          // so the photos genuinely cannot be carried. Saying so is the whole
-          // fix: before this they vanished without a word, and the crew found
-          // out when the log came back empty.
+          // The queue itself is JSON in localStorage and still cannot carry a
+          // File - but the photos are already on disk in IndexedDB against
+          // this log's id, so they are no longer lost. Nobody has to remember
+          // to go back and add them.
           notify(files.length
-            ? `Daily log saved offline. ${files.length === 1 ? "The photo" : `All ${files.length} photos`} still needs adding - open the log once you are back on signal and use Add photos.`
+            ? `Daily log saved offline. ${files.length === 1 ? "The photo is" : `All ${files.length} photos are`} saved on this phone and will go up on their own once you are back on signal.`
             : "Daily log saved offline. It will sync when connection returns.");
           setState((latest) => ({ ...latest, offlineQueue: [...latest.offlineQueue, queueItem] }));
         },
       );
     } else if (files.length) {
-      notify(`The log saved, but photos need a connection. Open the log once you are back on signal and use Add photos to attach ${files.length === 1 ? "it" : "them"}.`);
+      void photosOnDisk.then(() => {
+        notify(`The log saved offline. ${files.length === 1 ? "The photo is" : `All ${files.length} photos are`} saved on this phone and will go up on their own once you are back on signal.`);
+      });
     }
     setSheet(null);
   };
@@ -1049,7 +1140,16 @@ export function App() {
       <main>
         {mediaUpload && mediaUpload.total > 0 && <section className="attention-strip" aria-live="polite" aria-label="Photos uploading">
           <div className="attention-title"><span aria-hidden="true">↑</span><b>Attaching photos — {mediaUpload.done} of {mediaUpload.total}</b></div>
-          <div className="tiny muted" style={{ padding: "8px 11px" }}>Keep this screen open until it finishes. {mediaUpload.failed > 0 ? `${mediaUpload.failed} did not go up and will be named when this ends.` : "A photo takes a few seconds on site."}</div>
+          <div className="tiny muted" style={{ padding: "8px 11px" }}>{mediaUpload.failed > 0 ? `${mediaUpload.failed} did not go up yet - they are saved on this phone and will be retried.` : "A photo takes a few seconds on site. You can leave this screen - they are saved on the phone and finish on their own."}</div>
+        </section>}
+        {/* Photos the phone is holding. Before this they were simply gone and
+            the crew had no way of knowing, which is what "the crew can't add
+            any photos" turned out to mean. */}
+        {!mediaUpload && pendingPhotos > 0 && <section className="attention-strip" aria-live="polite" aria-label="Photos waiting to upload">
+          <div className="attention-title"><span aria-hidden="true">↑</span><b>{pendingPhotos} {pendingPhotos === 1 ? "photo is" : "photos are"} waiting for a signal</b></div>
+          <div className="tiny muted" style={{ padding: "8px 11px" }}>Saved on this phone. They go up on their own as soon as you are back in range - you do not need to add them again.{" "}
+            <button className="link" onClick={() => { void drainRef.current?.(); }}>Try now</button>
+          </div>
         </section>}
         {stuckWork.length > 0 && <section className="attention-strip" aria-label="Work that could not be sent">
           <div className="attention-title"><span aria-hidden="true">!</span><b>{stuckWork.length === 1 ? "One item could not be sent" : `${stuckWork.length} items could not be sent`}</b></div>
