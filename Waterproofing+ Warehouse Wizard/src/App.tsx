@@ -102,6 +102,7 @@ import {
 } from "./domain/business";
 import { mediaUploadSummary, uploadAllMedia, type MediaUploadProgress } from "./domain/mediaUpload";
 import { drainPendingMedia, indexedDbPendingMediaStore, memoryPendingMediaStore, pendingMediaNotice, pendingMediaSupported, savePendingMedia } from "./data/pendingMedia";
+import { passwordProblem } from "./domain/password";
 import { removeDailyLogEntry } from "./domain/business";
 import { isSupabaseConfigured, supabase } from "./integrations/supabase";
 import type { AppState, Category, DailyLog, ProjectLoadIn, ProjectLoadInItem, MaintenanceRequest, MaintenanceTargetType, Material, MaterialUnit, PointsEvent, Role, ServiceId, Site, TaskFrequency, ToolCondition, ToolItem, Transaction, Truck, TruckLog, TruckTask, TxType, User, OfflineCommand, TruckFile } from "./types";
@@ -265,6 +266,8 @@ export function App() {
   const [mediaUpload, setMediaUpload] = useState<MediaUploadProgress | null>(null);
   // Photos already on disk that the server does not have yet.
   const [pendingPhotos, setPendingPhotos] = useState(0);
+  // Whether this account is still on one of the two shared passwords.
+  const [mustChangePassword, setMustChangePassword] = useState(false);
   const drainRef = useRef<(() => Promise<number>) | null>(null);
   // A browser with no IndexedDB (a locked-down work profile, private mode on
   // some builds) still works - it just cannot carry photos across a restart,
@@ -407,6 +410,29 @@ export function App() {
    * Held in a ref because the handler is defined below the loading and
    * sign-in returns, and a hook cannot live down there.
    */
+  /**
+   * Ask for a personal password before showing anything else.
+   *
+   * Fails open on purpose: if the column is not there yet, or the read fails,
+   * nobody is locked out of the tool over it. A prompt that blocks the crew
+   * from filing a log because a migration has not run would be worse than the
+   * problem it is solving.
+   */
+  useEffect(() => {
+    if (!remoteMode || !sessionUserId || !supabase) return;
+    let cancelled = false;
+    void supabase
+      .from("profiles")
+      .select("must_change_password")
+      .eq("id", sessionUserId)
+      .maybeSingle()
+      .then(({ data, error }: { data: Record<string, unknown> | null; error: unknown }) => {
+        if (cancelled || error) return;
+        setMustChangePassword(Boolean(data?.must_change_password));
+      }, () => undefined);
+    return () => { cancelled = true; };
+  }, [remoteMode, sessionUserId]);
+
   useEffect(() => {
     if (!sessionUserId) return;
     const run = () => { void drainRef.current?.(); };
@@ -485,6 +511,11 @@ export function App() {
   }, [remoteMode, state.offlineQueue.length, remoteState]);
 
   if (remoteMode && !sessionUserId) return <LoginScreen />;
+  // Before the app, not inside it: the whole point is that nothing is recorded
+  // against a shared login once this is switched on.
+  if (remoteMode && mustChangePassword) {
+    return <SetYourPasswordScreen userId={sessionUserId!} onDone={() => setMustChangePassword(false)} />;
+  }
   // Once the snapshot is on screen, a later attempt going back to "pending" must
   // not pull the "Loading" shell over it.
   if (remoteMode && isLoading && !usingSnapshot) return <ShellMessage title="Loading Warehouse Wizard" detail="Pulling live Supabase data." />;
@@ -1267,6 +1298,78 @@ function LoginScreen() {
     }
   };
   return <div className="app auth"><header className="top"><div className="brandrow"><div className="brand"><span className="logo"><svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="dl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#00d4ff"/><stop offset="100%" stopColor="#0099cc"/></linearGradient></defs><path d="M12 2.5c3.5 4.2 6 7.4 6 10.6a6 6 0 1 1-12 0c0-3.2 2.5-6.4 6-10.6Z" fill="url(#dl2)" /><path d="M9.5 13.5a2.5 2.5 0 0 0 2.5 2.5" stroke="#060d1a" strokeWidth="1.8" strokeLinecap="round" /></svg></span>Van Isle Water Proofing+<small>Warehouse & Crew Ops</small></div></div><div className="htitle">Sign in</div><div className="hsub">Use the username from your credentials sheet.</div></header><main><form className="card" onSubmit={submit}><label className="fld">Username</label><input className="in" type="text" inputMode="text" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="e.g. jrogers" value={username} onChange={(event) => setUsername(event.target.value)} /><label className="fld">Password</label><input className="in" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /><button className="btn primary block">Sign in</button>{error && <p className="tiny error">{error}</p>}</form></main></div>;
+}
+
+/**
+ * "Set your own password", shown once, before anything else.
+ *
+ * Every crew account shared `waterproof_it` and every admin account shared
+ * `waterproof_admin` - confirmed on 30 November by signing in to three
+ * different crew accounts with the same one. While that is true, every record
+ * the apps keep names an account rather than a person, so the points are not
+ * an individual record and "edit your own log" is not really a rule.
+ *
+ * The old password is asked for as well. Supabase does not require it to set
+ * a new one, but without it anyone who picked up an unlocked phone could
+ * quietly take the account over, and the whole exercise is about knowing who
+ * is who.
+ */
+export function SetYourPasswordScreen({ userId, onDone }: { userId: string; onDone: () => void }) {
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setError("");
+    const problem = passwordProblem(next, confirm);
+    if (problem) return setError(problem);
+    setBusy(true);
+    try {
+      const email = supabase ? (await supabase.auth.getUser()).data.user?.email ?? "" : "";
+      // Proves whoever is holding the phone is the person who signed in.
+      const { error: checkError } = await supabase!.auth.signInWithPassword({ email, password: current });
+      if (checkError) {
+        setError("That is not the password you signed in with.");
+        return;
+      }
+      const { error: setError_ } = await supabase!.auth.updateUser({ password: next });
+      if (setError_) {
+        setError(setError_.message);
+        return;
+      }
+      // Only now, and the database checks that a password really did change
+      // before it will let this through.
+      const { error: flagError } = await supabase!.from("profiles").update({ must_change_password: false }).eq("id", userId);
+      if (flagError) {
+        setError("Your new password is saved, but we could not tick you off the list. Tell Tara, and sign in with the new one.");
+        return;
+      }
+      onDone();
+    } catch (err) {
+      setError((err as Error).message || "That did not work. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <div className="app auth"><header className="top">
+    <div className="htitle">Set your own password</div>
+    <div className="hsub">Everyone has been sharing one password. Pick your own so the app can tell who did what.</div>
+  </header><main><form className="card" onSubmit={submit}>
+    <label className="fld">The password you just used</label>
+    <input className="in" type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
+    <label className="fld">Your new password</label>
+    <input className="in" type="password" autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} />
+    <label className="fld">Type it again</label>
+    <input className="in" type="password" autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+    <p className="tiny muted">At least 8 characters. Do not use the one from the sheet. Nobody else needs to know it - not the office, not the person next to you.</p>
+    <button className="btn primary block" disabled={busy}>{busy ? "Saving..." : "Save and carry on"}</button>
+    {error && <p className="tiny error">{error}</p>}
+    <button type="button" className="btn line block" onClick={() => { void supabase?.auth.signOut(); }}>Sign out instead</button>
+  </form></main></div>;
 }
 
 function ShellMessage({ title, detail }: { title: string; detail: string }) {
