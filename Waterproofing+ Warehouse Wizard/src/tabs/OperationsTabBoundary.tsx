@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { categoryLabels, services as seedServices } from "../data/seed";
-import { dailyLogMediaSignedUrl, receiptSignedUrl, toolPhotoSignedUrl, truckFileSignedUrl, uploadReceiptPhoto, uploadToolPhoto, uploadTruckFile } from "../data/repo";
+import { dailyLogMediaSignedUrl,
+  dailyLogMediaSignedUrls, receiptSignedUrl, toolPhotoSignedUrl, truckFileSignedUrl, uploadReceiptPhoto, uploadToolPhoto, uploadTruckFile } from "../data/repo";
 import { isSupabaseConfigured } from "../integrations/supabase";
 import { ALLOWED_MATERIAL_UNITS, batteryState, vehicleServiceDue, canResolveMaintenanceRequests, canSeeEverything, canSeePrices, countedInWarehouse, dailyProgress, formatDate, jobChoices, materialsForService, materialsUsedOnLog, stockedMaterials, inServiceTools, retiredOnly, id, isKmEntryTask, isTaskDone, money, onFleet, roundStep, serviceRequired, stepForMaterialUnit, stockStatus, todayKey, unarchivedJobs } from "../domain/business";
 import type { AppState, Category, DailyLog, DailyLogMedia, MaintenanceRequest, MaintenanceTargetType, Material, MaterialUnit, Role, ServiceId, Site, TaskFrequency, TaskSection, ToolCondition, ToolItem, Transaction, Truck, TruckLog, TruckTask, TxType, User, TruckFile } from "../types";
@@ -11,27 +12,101 @@ type Tab = "inventory" | "tremco" | "log" | "tools" | "trucks" | "tasks";
 
 const DEMO_MODE = import.meta.env.VITE_DEMO_MODE === "true" || !isSupabaseConfigured();
 
+/**
+ * What you just picked, before it goes anywhere.
+ *
+ * Tara, 2 December 2026: "We would like to be able to see a PREVIEW of the
+ * photo when it is uploaded." The list showed a file name and a size, which on
+ * a phone is "IMG_4471.HEIC, 3.2 MB" - no help at all in telling whether you
+ * attached the wall or your boot.
+ *
+ * The object URL is released when the row goes, because each one pins the
+ * whole file in memory until it is revoked, and somebody attaching twenty site
+ * photos would otherwise hold all twenty until the tab was closed.
+ */
+function PickedPhotoThumb({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    if (!file.type.startsWith("image/")) return;
+    const objectUrl = URL.createObjectURL(file);
+    setUrl(objectUrl);
+    return () => { URL.revokeObjectURL(objectUrl); setUrl(""); };
+  }, [file]);
+  if (!url) return null;
+  return <img className="picked-thumb" src={url} alt={file.name} />;
+}
+
+/**
+ * The photos on a log, as photos.
+ *
+ * Tara, 2 December 2026: "It would be nice to see the photo where it says
+ * PHOTO 1." It said "Photo 1" because the bucket is private - there is no
+ * permanent address to put in an <img>, so every picture needs a link minted
+ * on view. That is a reason to fetch them, not a reason to show the crew a row
+ * of numbered buttons for their own photographs.
+ *
+ * All the links for a strip are minted in one request. A tile falls back to
+ * the old button the moment anything is missing - no signal, an expired link,
+ * a video, a file that will not sign - so the photo is always reachable even
+ * when it cannot be shown. A broken <img> icon would read as a lost photo,
+ * which is exactly the fear that had people filing the same log twice.
+ */
 function DailyLogMediaLinks({ media }: { media: DailyLogMedia[] }) {
+  const [urls, setUrls] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState("");
   const [failedId, setFailedId] = useState("");
+  // Joined into one string so the effect compares by value: a fresh array of
+  // the same keys on every render would re-mint every link forever.
+  const keys = media.map((item) => item.storageKey).join("\n");
+
+  useEffect(() => {
+    const list = keys ? keys.split("\n") : [];
+    if (!list.length) return;
+    let live = true;
+    dailyLogMediaSignedUrls(list)
+      .then((found) => { if (live) setUrls(found); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [keys]);
+
   if (!media.length) return null;
+
   const open = async (item: DailyLogMedia) => {
+    const ready = urls[item.storageKey];
+    if (ready) {
+      window.open(ready, "_blank", "noopener");
+      return;
+    }
     setBusyId(item.id);
     setFailedId("");
     try {
-      const url = await dailyLogMediaSignedUrl(item.storageKey);
-      window.open(url, "_blank", "noopener");
+      window.open(await dailyLogMediaSignedUrl(item.storageKey), "_blank", "noopener");
     } catch {
       setFailedId(item.id);
     } finally {
       setBusyId("");
     }
   };
-  return <div className="row-action">{media.map((item, index) => (
-    <button key={item.id} className="link" disabled={busyId === item.id} onClick={() => open(item)}>
-      {busyId === item.id ? "Opening\u2026" : failedId === item.id ? "Could not open" : `${item.kind === "video" ? "Video" : "Photo"} ${index + 1}`}
-    </button>
-  ))}</div>;
+
+  return <div className="media-strip">{media.map((item, index) => {
+    const label = `${item.kind === "video" ? "Video" : "Photo"} ${index + 1}`;
+    const url = item.kind === "photo" ? urls[item.storageKey] : "";
+    return <button
+      key={item.id}
+      type="button"
+      className={url ? "media-tile" : "link"}
+      disabled={busyId === item.id}
+      title={label}
+      onClick={(event) => { event.stopPropagation(); void open(item); }}
+    >
+      {url
+        ? <img src={url} alt={label} loading="lazy" onError={() => setUrls((current) => {
+            const { [item.storageKey]: _gone, ...rest } = current;
+            return rest;
+          })} />
+        : busyId === item.id ? "Opening\u2026" : failedId === item.id ? "Could not open" : label}
+    </button>;
+  })}</div>;
 }
 
 /**
@@ -475,7 +550,7 @@ function LogMaterials({ state, role, userId, submitTransactions, submitDailyLog,
   const historySection = <section className="card" id="wz-daily-log-history"><div className="sec-h"><h3>All daily logs</h3><div className="row-action">{state.dailyLogMedia.length > 0 && <button className="link" onClick={() => openSheet({ title: "All daily log photos", content: <AllDailyLogPhotos state={state} /> })}>All photos ({state.dailyLogMedia.length})</button>}{recentLogs.length > 0 && <button className="link" onClick={() => printDailyLogs(state, recentLogs)}>Export</button>}</div></div><label className="fld">{logMonth ? "Month" : "Month (showing all)"}</label><input className="in" type="month" value={logMonth} onChange={(event) => setLogMonth(event.target.value)} /><div className="chips"><Chip on={!onlyMine} onClick={() => setOnlyMine(false)}>Everyone</Chip><Chip on={onlyMine} onClick={() => setOnlyMine(true)}>Only mine</Chip></div>{recentLogs.length ? recentLogs.map((log) => <div className="line-item" key={log.id} style={{ cursor: "pointer" }} onClick={() => openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} userId={userId} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> })}><div className="mid"><b>{siteName(state, log.siteId)}</b><div className="tiny muted">{formatDate(log.date)} · {serviceName(state, log.serviceId)} · {userName(state, log.completedByUserId)}</div><div className="tiny muted">{log.workCompleted}</div><DailyLogMediaLinks media={state.dailyLogMedia.filter((item) => item.dailyLogId === log.id)} /></div><button className="btn line sm" onClick={(event) => { event.stopPropagation(); openSheet({ title: siteName(state, log.siteId), content: <DailyLogDetail state={state} log={log} role={role} userId={userId} editDailyLog={editDailyLog} removeDailyLog={removeDailyLog} addDailyLogPhotos={addDailyLogPhotos} openSheet={openSheet} /> }); }}>Open</button></div>) : <p className="tiny muted">{logMonth ? "Nothing logged for this month." : "No daily logs yet."}</p>}</section>;
   const entryForm = <>
     <section className="card"><label className="fld">Date</label><input className="in" type="date" value={logDate} max={todayKey()} onChange={(event) => setLogDate(event.target.value)} /><label className="fld">Job site</label><select className="in" value={siteId ?? ""} onChange={(event) => setSiteId(event.target.value)}>{!siteId && <option value="">Choose a job site</option>}{sortedSites.map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}</select><div className="row-action"><input className="in" value={newSite} onChange={(event) => setNewSite(event.target.value)} placeholder="+ Add job site" /><button className="btn line sm" onClick={addSite}>Add</button></div>{selectedSite?.driveFolderUrl && <a className="tiny" href={selectedSite.driveFolderUrl} target="_blank" rel="noreferrer">Job details / site plans →</a>}<label className="fld">Service</label><div className="selrow">{[...state.services].sort((a, b) => a.name.localeCompare(b.name)).map((service) => <button key={service.id} className={`sopt ${serviceId === service.id ? "on" : ""}`} onClick={() => setServiceId(service.id)}>{service.name}</button>)}</div></section>
-    <section className="card"><h3>Daily log</h3><label className="fld">Quantity of materials installed</label><textarea className="in" value={materialsInstalled} onChange={(event) => setMaterialsInstalled(event.target.value)} placeholder="Square feet / linear feet, optional" /><label className="fld">Work completed*</label><textarea className="in" value={workCompleted} onChange={(event) => setWorkCompleted(event.target.value)} /><label className="fld">Challenges</label><textarea className="in" value={challenges} onChange={(event) => setChallenges(event.target.value)} placeholder="Optional" /><label className="fld">Weather</label><input className="in" value={weather} onChange={(event) => setWeather(event.target.value)} placeholder="Optional — e.g. rain all afternoon" /><label className="fld">To do next time*</label><textarea className="in" value={toDoNextTime} onChange={(event) => setToDoNextTime(event.target.value)} /><label className="fld">Completed by</label><select className="in" value={completedByUserId} onChange={(event) => setCompletedByUserId(event.target.value)}>{activeUsers.map((item) => <option key={item.id} value={item.id}>{item.name}{item.orgRole ? ` — ${item.orgRole}` : ""}</option>)}</select><label className="fld">Photos &amp; video</label><div className="file-picker"><input className="in" type="file" accept="image/*,video/*" multiple onChange={(event) => { setPhotos((current) => [...current, ...Array.from(event.target.files ?? [])]); event.target.value = ""; }} /><p className="tiny muted">Optional. Add as many as you like, up to 50MB each. They upload after you submit — stay on this screen until the banner at the top clears, or they will not be attached.</p>{photos.map((file, index) => <div className="line-item" key={`${file.name}-${index}`}><div className="mid"><b>{file.name}</b><div className="tiny muted">{(file.size / 1024 / 1024).toFixed(1)} MB</div></div><button className="btn line sm" onClick={() => setPhotos((current) => current.filter((_, i) => i !== index))}>Remove</button></div>)}</div></section>
+    <section className="card"><h3>Daily log</h3><label className="fld">Quantity of materials installed</label><textarea className="in" value={materialsInstalled} onChange={(event) => setMaterialsInstalled(event.target.value)} placeholder="Square feet / linear feet, optional" /><label className="fld">Work completed*</label><textarea className="in" value={workCompleted} onChange={(event) => setWorkCompleted(event.target.value)} /><label className="fld">Challenges</label><textarea className="in" value={challenges} onChange={(event) => setChallenges(event.target.value)} placeholder="Optional" /><label className="fld">Weather</label><input className="in" value={weather} onChange={(event) => setWeather(event.target.value)} placeholder="Optional — e.g. rain all afternoon" /><label className="fld">To do next time*</label><textarea className="in" value={toDoNextTime} onChange={(event) => setToDoNextTime(event.target.value)} /><label className="fld">Completed by</label><select className="in" value={completedByUserId} onChange={(event) => setCompletedByUserId(event.target.value)}>{activeUsers.map((item) => <option key={item.id} value={item.id}>{item.name}{item.orgRole ? ` — ${item.orgRole}` : ""}</option>)}</select><label className="fld">Photos &amp; video</label><div className="file-picker"><input className="in" type="file" accept="image/*,video/*" multiple onChange={(event) => { setPhotos((current) => [...current, ...Array.from(event.target.files ?? [])]); event.target.value = ""; }} /><p className="tiny muted">Optional. Add as many as you like, up to 50MB each. They upload after you submit — stay on this screen until the banner at the top clears, or they will not be attached.</p>{photos.map((file, index) => <div className="line-item" key={`${file.name}-${index}`}><PickedPhotoThumb file={file} /><div className="mid"><b>{file.name}</b><div className="tiny muted">{(file.size / 1024 / 1024).toFixed(1)} MB</div></div><button className="btn line sm" onClick={() => setPhotos((current) => current.filter((_, i) => i !== index))}>Remove</button></div>)}</div></section>
     <div className="seg">{(["use", "deliver", "return", "receive", "loss"] as TxType[]).map((item) => <button key={item} className={type === item ? "on" : ""} onClick={() => setType(item)}>{item}</button>)}</div>
     <div className="search"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search materials to add" /></div>
     {hiddenByService > 0 && <p className="tiny muted">{showAllMaterials

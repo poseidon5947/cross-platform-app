@@ -1297,7 +1297,7 @@ function LoginScreen() {
         : signInError.message);
     }
   };
-  return <div className="app auth"><header className="top"><div className="brandrow"><div className="brand"><span className="logo"><svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="dl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#00d4ff"/><stop offset="100%" stopColor="#0099cc"/></linearGradient></defs><path d="M12 2.5c3.5 4.2 6 7.4 6 10.6a6 6 0 1 1-12 0c0-3.2 2.5-6.4 6-10.6Z" fill="url(#dl2)" /><path d="M9.5 13.5a2.5 2.5 0 0 0 2.5 2.5" stroke="#060d1a" strokeWidth="1.8" strokeLinecap="round" /></svg></span>Van Isle Water Proofing+<small>Warehouse & Crew Ops</small></div></div><div className="htitle">Sign in</div><div className="hsub">Use the username from your credentials sheet.</div></header><main><form className="card" onSubmit={submit}><label className="fld">Username</label><input className="in" type="text" inputMode="text" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="e.g. jrogers" value={username} onChange={(event) => setUsername(event.target.value)} /><label className="fld">Password</label><input className="in" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} /><button className="btn primary block">Sign in</button>{error && <p className="tiny error">{error}</p>}</form></main></div>;
+  return <div className="app auth"><header className="top"><div className="brandrow"><div className="brand"><span className="logo"><svg viewBox="0 0 24 24" fill="none"><defs><linearGradient id="dl2" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stopColor="#00d4ff"/><stop offset="100%" stopColor="#0099cc"/></linearGradient></defs><path d="M12 2.5c3.5 4.2 6 7.4 6 10.6a6 6 0 1 1-12 0c0-3.2 2.5-6.4 6-10.6Z" fill="url(#dl2)" /><path d="M9.5 13.5a2.5 2.5 0 0 0 2.5 2.5" stroke="#060d1a" strokeWidth="1.8" strokeLinecap="round" /></svg></span>Van Isle Water Proofing+<small>Warehouse & Crew Ops</small></div></div><div className="htitle">Sign in</div><div className="hsub">Use the username from your credentials sheet.</div></header><main><form className="card" onSubmit={submit}><label className="fld">Username</label><input className="in" type="text" inputMode="text" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="e.g. jrogers" value={username} onChange={(event) => setUsername(event.target.value)} /><PasswordField label="Password" autoComplete="current-password" value={password} onChange={setPassword} /><button className="btn primary block">Sign in</button>{error && <p className="tiny error">{error}</p>}</form></main></div>;
 }
 
 /**
@@ -1314,6 +1314,55 @@ function LoginScreen() {
  * quietly take the account over, and the whole exercise is about knowing who
  * is who.
  */
+/**
+ * A password box you can look at.
+ *
+ * Tara, 2 December 2026: "Passwords - need to be able to see what we're typing
+ * in." Asked for against the set-your-own-password screen, and it applies just
+ * as much to signing in: this is a crew typing on a phone, outdoors, often with
+ * gloves on, and a password box that shows nothing but dots is how people get
+ * locked out of a tool they need to do the day's work.
+ *
+ * The three overrides on the input are not decoration. The moment the type
+ * flips to "text", a phone keyboard treats it like ordinary prose and will
+ * helpfully capitalise the first letter and autocorrect the rest - so revealing
+ * the password could silently change it, and the person would be locked out
+ * tomorrow by a capital they never typed. They are set on both states so that
+ * toggling cannot alter what is in the box.
+ */
+export function PasswordField({ label, value, onChange, autoComplete }: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+}) {
+  const [shown, setShown] = useState(false);
+  const inputId = React.useId();
+  return <>
+    <div className="fld-reveal">
+      <label className="fld" htmlFor={inputId}>{label}</label>
+      <button
+        type="button"
+        className="link"
+        aria-pressed={shown}
+        aria-controls={inputId}
+        onClick={() => setShown((value) => !value)}
+      >{shown ? "Hide" : "Show"}</button>
+    </div>
+    <input
+      id={inputId}
+      className="in"
+      type={shown ? "text" : "password"}
+      autoComplete={autoComplete}
+      autoCapitalize="none"
+      autoCorrect="off"
+      spellCheck={false}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    />
+  </>;
+}
+
 export function SetYourPasswordScreen({ userId, onDone }: { userId: string; onDone: () => void }) {
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -1359,12 +1408,9 @@ export function SetYourPasswordScreen({ userId, onDone }: { userId: string; onDo
     <div className="htitle">Set your own password</div>
     <div className="hsub">Everyone has been sharing one password. Pick your own so the app can tell who did what.</div>
   </header><main><form className="card" onSubmit={submit}>
-    <label className="fld">The password you just used</label>
-    <input className="in" type="password" autoComplete="current-password" value={current} onChange={(event) => setCurrent(event.target.value)} />
-    <label className="fld">Your new password</label>
-    <input className="in" type="password" autoComplete="new-password" value={next} onChange={(event) => setNext(event.target.value)} />
-    <label className="fld">Type it again</label>
-    <input className="in" type="password" autoComplete="new-password" value={confirm} onChange={(event) => setConfirm(event.target.value)} />
+    <PasswordField label="The password you just used" autoComplete="current-password" value={current} onChange={setCurrent} />
+    <PasswordField label="Your new password" autoComplete="new-password" value={next} onChange={setNext} />
+    <PasswordField label="Type it again" autoComplete="new-password" value={confirm} onChange={setConfirm} />
     <p className="tiny muted">At least 8 characters. Do not use the one from the sheet. Nobody else needs to know it - not the office, not the person next to you.</p>
     <button className="btn primary block" disabled={busy}>{busy ? "Saving..." : "Save and carry on"}</button>
     {error && <p className="tiny error">{error}</p>}

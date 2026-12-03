@@ -645,6 +645,26 @@ export async function dailyLogMediaSignedUrl(storageKey: string) {
   return data.signedUrl;
 }
 
+/**
+ * Links for a whole strip of photos in one request.
+ *
+ * The bucket is private, so a thumbnail needs a minted link just as much as a
+ * full-size view does. Asking for them one at a time put one round trip on the
+ * wire per photo, which on a parkade signal is how a log with eight photos
+ * ends up showing nothing. A row that fails comes back without a signedUrl
+ * rather than throwing, so one unreadable file does not blank the whole strip.
+ */
+export async function dailyLogMediaSignedUrls(storageKeys: string[]) {
+  const found: Record<string, string> = {};
+  if (!storageKeys.length) return found;
+  const { data, error } = await requireClient().storage.from("daily-log-media").createSignedUrls(storageKeys, 60 * 60);
+  if (error) throw error;
+  for (const row of data ?? []) {
+    if (row.path && row.signedUrl) found[row.path] = row.signedUrl;
+  }
+  return found;
+}
+
 const loadInFromRow = (row: any): ProjectLoadIn => ({
   id: row.id,
   siteId: row.site_id,

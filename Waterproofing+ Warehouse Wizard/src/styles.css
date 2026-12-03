@@ -690,7 +690,50 @@ input[disabled], .in[disabled] { opacity: .6; background: var(--bg-3); cursor: n
 /* ── Forms ── */
 .form-stack { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 4px; }
 .file-picker { display: grid; gap: 8px; }
+/* Photos on a daily log, shown as photos rather than numbered links. Square
+   tiles so a strip of them stays tidy whatever shape the originals are, and
+   wrapping so eight photos do not push a phone screen sideways. */
+.media-strip { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.media-tile {
+  width: 76px;
+  height: 76px;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.media-tile img { display: block; width: 100%; height: 100%; object-fit: cover; }
+/* The thumbnail beside a file you have picked but not yet sent. The two rules
+   after it stop a long camera filename running under the Remove button: a flex
+   child will not shrink below its content width until min-width is cleared.
+   Scoped to this row so no other line-item layout moves. */
+.picked-thumb + .mid { min-width: 0; }
+.picked-thumb + .mid b { overflow-wrap: anywhere; }
+.picked-thumb {
+  width: 54px;
+  height: 54px;
+  flex: none;
+  margin-right: 10px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+}
+
 .file-preview-thumb { width: 100%; max-width: 220px; height: 130px; object-fit: cover; border-radius: var(--r-sm); border: 1px solid var(--line); }
+/* Label on the left, the Show/Hide toggle on the right of the same line, so
+   the toggle never pushes the input off a narrow phone screen. The label keeps
+   its own margins; the row just lines the two up. */
+.fld-reveal {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fld-reveal .fld { margin-bottom: 6px; }
+.fld-reveal .link { flex: none; padding: 2px 6px; font-size: 12px; }
+
 .fld {
   display: block;
   margin: 13px 0 6px;
