@@ -405,6 +405,16 @@ export function createSeedState(): AppState {
   };
 }
 
+/**
+ * Every category's label, including the three that are no longer offered.
+ *
+ * A label is never dropped. A product's row prints
+ * categoryLabels[material.category], so deleting the entry for a category
+ * that any row still carries - an archived one included - renders undefined
+ * and throws on .slice(). Retiring is done with categoryChoices below,
+ * exactly the way a job or a vehicle is retired: taken out of the lists,
+ * never out of the data.
+ */
 export const categoryLabels: Record<Category, string> = {
   waterproofing: "Waterproofing",
   drainage: "Drainage",
@@ -417,3 +427,29 @@ export const categoryLabels: Record<Category, string> = {
   ppe: "PPE",
   shop: "Shop",
 };
+
+/**
+ * Tara, 3 December 2026: "Please remove the following categories from
+ * inventory: Drainage, Termination and fasteners, Shop".
+ *
+ * Drainage and Termination & Fasteners were empty - every drain mat and
+ * termination bar in the catalogue is filed under Waterproofing - so they were
+ * two chips that filtered 252 products down to none. Shop held fifteen hand
+ * tools with no stock and no transaction ever recorded against them; they are
+ * archived, and the Tools tab is where a tool belongs.
+ */
+const retiredCategories: Category[] = ["drainage", "termination_fasteners", "shop"];
+
+/**
+ * The categories worth putting in front of someone, plus whatever the product
+ * being edited is already filed under.
+ *
+ * That second half matters: a <select> whose value matches none of its options
+ * displays the first one, so opening one of the archived Shop products in the
+ * form and pressing Save would quietly re-file it as Waterproofing. Same
+ * reasoning as jobChoices.
+ */
+export function categoryChoices(current?: Category): Category[] {
+  return (Object.keys(categoryLabels) as Category[])
+    .filter((key) => !retiredCategories.includes(key) || key === current);
+}

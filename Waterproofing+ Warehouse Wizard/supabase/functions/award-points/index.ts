@@ -45,6 +45,7 @@ serve(async (req) => {
     if (kind === "daily_100_reversal") return await awardDailyReversal(service, caller, body);
     if (kind === "streak_reversal") return await awardStreakReversal(service, caller, body);
     if (kind === "manual_adjust") return await awardManualAdjust(service, caller, body);
+    if (kind === "daily_log_removal") return await awardDailyLogRemoval(service, caller, body);
     if (kind === "daily_log_entry") return await awardDailyLogEntry(service, caller, userData.user.id, body);
     if (kind === "load_in_complete") return await awardLoadInComplete(service, caller, userData.user.id, body);
     return json({ error: `Unsupported award kind: ${kind}` }, 400);
@@ -181,6 +182,50 @@ async function awardManualAdjust(service: any, caller: any, body: Record<string,
   const reason = stringValue(body.reason || "Manual points adjustment");
   if (!userId || !ref || !Number.isFinite(points) || points === 0) return json({ error: "user, ref, and non-zero points are required" }, 400);
   return insertIdempotent(service, { userId, type: "manual_adjust", points, reason, ref, contract: "suite.points.v1" });
+}
+
+/**
+ * Taking the 5 points back when a daily log is deleted.
+ *
+ * Tara, 1 December 2026: "Managers can delete a log." Delete had been admin
+ * only, and the reason sat here rather than in the UI - removing a log has to
+ * reverse its award first, that reversal went through manual_adjust, and
+ * manual_adjust is admins only. A manager pressing Delete would have failed on
+ * the points and left the log standing.
+ *
+ * The obvious fix - let managers call manual_adjust - is not the one taken.
+ * That endpoint writes any number of points to any person, so it would have
+ * handed four managers the power to award themselves a thousand points, which
+ * is a long way from what was asked for. This kind does one job instead.
+ *
+ * Both numbers that matter are read from the log's own award rather than from
+ * the caller: who loses the points, and how many. The only value this can
+ * write is the negative of what that log was actually paid, so it cannot be
+ * used to move points around.
+ */
+async function awardDailyLogRemoval(service: any, caller: any, body: Record<string, unknown>) {
+  if (!isManager(caller)) return json({ error: "Only managers can delete a daily log" }, 403);
+  const ref = stringValue(body.ref);
+  if (!ref.startsWith("dailylog-removed:")) return json({ error: "A dailylog-removed ref is required" }, 400);
+  const logId = ref.slice("dailylog-removed:".length);
+  if (!logId) return json({ error: "A dailylog-removed ref is required" }, 400);
+
+  const existing = await existingResponse(service, "manual_adjust", ref);
+  if (existing) return existing;
+
+  // The log is still there at this point: the client reverses the points
+  // before it deletes the row, precisely so a refused reversal cannot leave a
+  // log gone and still paid for.
+  const { data: log, error: logError } = await service.from("daily_logs").select("id").eq("id", logId).maybeSingle();
+  if (logError) return json({ error: logError.message }, 500);
+  if (!log) return json({ error: "Daily log not found" }, 404);
+
+  const { data: award, error } = await service
+    .from("points_events").select("user_id,points").eq("type", "daily_log_entry").eq("ref", `dailylog:${logId}`).maybeSingle();
+  if (error) return json({ error: error.message }, 500);
+  if (!award) return json({ error: "That daily log has no award to reverse" }, 404);
+
+  return insertIdempotent(service, { userId: award.user_id, type: "manual_adjust", points: -award.points, reason: "Daily log deleted", ref, contract: "suite.points.v1" });
 }
 
 // Warehouse Wizard credits +5 for a submitted daily log (type daily_log_entry,

@@ -949,6 +949,26 @@ export async function updateDailyLog(log: DailyLog) {
   if (!data?.length) throw new Error("That edit did not save - only a manager can change a daily log.");
 }
 
+/**
+ * Move a daily log to a different job, and its material lines with it.
+ *
+ * The lines go FIRST, on purpose. If this stops half way the two orders fail
+ * differently: log-first leaves a log on the right job with its materials
+ * stranded on the old one, and re-running finds nothing to move, so it stays
+ * broken. Lines-first leaves the lines already on the destination, and
+ * re-running recomputes an empty line list and simply moves the log - the
+ * retry lands on the correct state by itself.
+ *
+ * `log` already carries the new siteId. Both writes ask for the row back, so a
+ * missing policy reads as an error instead of a silent no-op.
+ */
+export async function moveDailyLogToJob(log: DailyLog, lineIds: string[]) {
+  for (const id of lineIds) {
+    await updateOneTransaction(id, { site_id: log.siteId }, "Moving the material line to the new job");
+  }
+  await updateDailyLog(log);
+}
+
 export async function setTruckInventory(truckId: string, materialId: string, qty: number) {
   const client = requireClient();
   if (qty <= 0) {
@@ -1059,6 +1079,11 @@ export async function persistPoints(events: PointsEvent[], _streak?: Streak) {
 }
 
 function warehouseAwardKind(event: PointsEvent) {
+  // Reversing a deleted log's award is its own kind so that managers can do
+  // it without being handed manual_adjust, which writes any number of points
+  // to anyone. The stored event is still a manual_adjust - only the route in
+  // differs. See awardDailyLogRemoval in supabase/functions/award-points.
+  if (event.ref.startsWith("dailylog-removed:")) return "daily_log_removal";
   if (event.type === "manual_adjust" && event.points < 0 && event.reason.toLowerCase().includes("streak")) return "streak_reversal";
   return event.type;
 }

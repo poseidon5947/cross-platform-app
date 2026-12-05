@@ -17,7 +17,7 @@ import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { AllDailyLogPhotos, DailyLogDetail, DailyLogEditForm } from "./OperationsTabBoundary";
-import type { AppState, DailyLog } from "../types";
+import type { AppState, DailyLog, Role } from "../types";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,7 +29,8 @@ const log = {
 } as unknown as DailyLog;
 
 const state = {
-  sites: [{ id: "s1", name: "Knappett - 2550 Quadra" }],
+  // Two jobs, because the edit form's job picker needs somewhere to move to.
+  sites: [{ id: "s1", name: "Knappett - 2550 Quadra" }, { id: "s2", name: "ETRO - Hyatt Broad Street" }],
   services: [{ id: "wp", name: "Waterproofing", short: "WP" }],
   users: [{ id: "u2", name: "Jesse Dares" }],
   materials: [{ id: "m1", name: "TremProof 260", unit: "Pail" }],
@@ -37,6 +38,8 @@ const state = {
     { id: "t1", materialId: "m1", qty: 3, type: "use", siteId: "s1", serviceId: "wp", userId: "u2", ts: "2026-11-19T20:06:17.000Z" },
     { id: "t2", materialId: "m1", qty: 9, type: "use", siteId: "s2", serviceId: "wp", userId: "u2", ts: "2026-11-19T20:06:17.000Z" },
   ],
+  // planDailyLogJobMove reads the other logs to find a day it cannot move.
+  dailyLogs: [log],
   dailyLogMedia: [{ id: "md1", dailyLogId: "log1", kind: "photo", storageKey: "daily-logs/log1/a.jpg" }],
 } as unknown as AppState;
 
@@ -149,14 +152,15 @@ describe("editing and deleting a log", () => {
     expect(labels).toContain("Delete this log");
   });
 
-  it("offers a manager the edit but not the delete", () => {
-    // Deleting reverses the 5 points through award-points, whose
-    // manual_adjust kind is admin-only and answers a manager with 403. A
-    // manager tapping Delete would get an error after the points call failed,
-    // so the button is not offered.
+  it("offers both to a manager", () => {
+    // Was admin-only until 1 December, when Tara said "Managers can delete a
+    // log". The block was never this button: deleting reverses the 5 points
+    // through award-points, and that reversal used to go out as
+    // manual_adjust, which is admin-only and answered a manager with 403. It
+    // now has its own kind - see src/data/managerDeletesLog.test.ts.
     const labels = asRole("manager");
     expect(labels).toContain("Edit this log");
-    expect(labels).not.toContain("Delete this log");
+    expect(labels).toContain("Delete this log");
   });
 
   it("offers neither to a crew member who does not own the log", () => {
@@ -249,37 +253,60 @@ describe("all daily log photos", () => {
 });
 
 /**
- * The edit form, which deliberately will not touch date, job or service.
+ * The edit form.
  *
- * Those three are how a log's material lines are found - there is no foreign
- * key - and 81 of the 129 logs in production have lines attached. Letting a
- * typo fix change the date would orphan them and the log would then claim no
- * materials were recorded, which is the complaint this screen answers.
+ * Date and service stay fixed, and the job no longer does. All three are how a
+ * log's material lines are found - there is no foreign key - and 81 of the 129
+ * logs in production have lines attached, so letting a typo fix change one of
+ * them would orphan the lines and the log would then claim no materials were
+ * recorded, which is the complaint this screen answers.
+ *
+ * The job is the exception because Tara asked for it on 4 December, having
+ * filed a log against the wrong one with no way back. It is safe only because
+ * the lines travel with it - that is planDailyLogJobMove's job, and it is
+ * tested in its own file; what is pinned here is that the control exists for a
+ * manager, does NOT exist for crew (below manager the database pins site_id,
+ * so a dropdown would silently do nothing), and that saving really does carry
+ * the new job out to the caller.
  */
 describe("editing a log", () => {
-  const mount = (onSave: (log: DailyLog) => void = () => {}) => {
+  const mount = (onSave: (log: DailyLog) => void = () => {}, role: Role = "manager") => {
     act(() => {
-      root.render(<DailyLogEditForm state={state} log={log} editDailyLog={onSave} close={() => {}} />);
+      root.render(<DailyLogEditForm state={state} log={log} role={role} editDailyLog={onSave} close={() => {}} />);
     });
     const labels = [...host.querySelectorAll("label.fld")].map((node) => node.textContent);
     return { labels, text: host.textContent ?? "" };
   };
 
-  it("offers no input for date, job or service", () => {
+  const jobSelect = () => [...host.querySelectorAll("select")]
+    .find((node) => [...node.options].some((option) => option.textContent === "Knappett - 2550 Quadra"));
+
+  it("offers no input for date or service", () => {
     const { labels } = mount();
     expect(labels).not.toContain("Date");
-    expect(labels).not.toContain("Job site");
     expect(labels).not.toContain("Service");
-    expect(labels).toContain("Date, job and service");
+    expect(labels).toContain("Date and service");
     expect(host.querySelector('input[type="date"]')).toBeNull();
-    expect(host.querySelectorAll("select")).toHaveLength(1); // completed-by only
   });
 
-  it("shows them read-only, and says why they are fixed", () => {
+  it("shows the date and service read-only, and says why they are fixed", () => {
     const { text } = mount();
-    expect(text).toContain("Knappett - 2550 Quadra");
     expect(text).toContain("Waterproofing");
     expect(text).toContain("These stay fixed.");
+  });
+
+  it("lets a manager pick a different job", () => {
+    const { labels } = mount();
+    expect(labels).toContain("Job");
+    expect(jobSelect()).toBeTruthy();
+  });
+
+  it("does not offer crew the job, because the database would refuse it anyway", () => {
+    const { labels, text } = mount(() => {}, "crew");
+    expect(labels).toContain("Job");
+    expect(jobSelect()).toBeUndefined();
+    expect(text).toContain("Knappett - 2550 Quadra");
+    expect(text).toContain("Only a manager can move a log to another job");
   });
 
   it("still edits every field the crew wrote", () => {
@@ -289,14 +316,41 @@ describe("editing a log", () => {
     }
   });
 
-  it("saves the log unchanged in job, service and date", () => {
+  it("saves the log unchanged in service and date", () => {
     const saved: DailyLog[] = [];
     mount((next) => saved.push(next));
     const button = [...host.querySelectorAll("button")].find((node) => node.textContent === "Save changes")!;
     act(() => { button.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(saved).toHaveLength(1);
     expect(saved[0].date).toBe(log.date);
-    expect(saved[0].siteId).toBe(log.siteId);
     expect(saved[0].serviceId).toBe(log.serviceId);
+    expect(saved[0].siteId).toBe(log.siteId);
+  });
+
+  it("carries the new job out when a manager changes it", () => {
+    const saved: DailyLog[] = [];
+    mount((next) => saved.push(next));
+    const select = jobSelect()!;
+    const other = [...select.options].find((option) => option.value !== log.siteId)!;
+    act(() => {
+      select.value = other.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const button = [...host.querySelectorAll("button")].find((node) => node.textContent === "Save changes")!;
+    act(() => { button.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(saved).toHaveLength(1);
+    expect(saved[0].siteId).toBe(other.value);
+    expect(saved[0].date).toBe(log.date);
+  });
+
+  it("warns that the material lines move too, with the count", () => {
+    mount();
+    const select = jobSelect()!;
+    const other = [...select.options].find((option) => option.value !== log.siteId)!;
+    act(() => {
+      select.value = other.value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(host.textContent).toContain("move too");
   });
 });

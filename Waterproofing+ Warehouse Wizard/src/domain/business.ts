@@ -309,6 +309,79 @@ export function materialsUsedOnLog<T extends Pick<Transaction, "siteId" | "servi
 }
 
 /**
+ * Moving a daily log to a different job, and taking its materials with it.
+ *
+ * Tara, 4 December 2026: "I just filled out a log but didn't realize until
+ * after i clicked save that I had selected the wrong job. As it sits right now
+ * the edit log feature lets me edit everything except the job name and we
+ * can't delete daily logs because product inventory is affected."
+ *
+ * The job was held fixed for a real reason - the material lines have no
+ * foreign key to the log, they are found by job, service and date - but the
+ * answer to that is to move the lines too, not to leave her with a log on the
+ * wrong job and no way out. The quantities never change: a line's job is who
+ * the material was used FOR, so re-pointing it moves the cost to the right
+ * customer and moves no stock.
+ *
+ * Two shapes of day cannot be moved safely, and both are refused rather than
+ * guessed at, because the CFO reconciles job costs from these lines:
+ *
+ *  - another log already sits on the job, service and day being LEFT. The
+ *    lines match both logs equally and there is no way to tell which log's
+ *    work they were; taking them would rob the log left behind.
+ *  - a log already sits on the job, service and day being moved TO. The two
+ *    logs would then share one pool of lines, and each would report the
+ *    other's materials as its own.
+ *
+ * Only ever called for a job that differs from the log's own - a move to the
+ * same job is not a move.
+ */
+export type DailyLogJobMove =
+  | { ok: true; lines: Transaction[] }
+  | { ok: false; reason: "shared-day" | "destination-taken" };
+
+export function planDailyLogJobMove(
+  state: Pick<AppState, "dailyLogs" | "transactions">,
+  log: Pick<DailyLog, "id" | "siteId" | "serviceId" | "date">,
+  newSiteId: string,
+): DailyLogJobMove {
+  const sameDay = (siteId: string) => state.dailyLogs.filter((item) =>
+    item.id !== log.id
+    && item.siteId === siteId
+    && item.serviceId === log.serviceId
+    && item.date === log.date);
+
+  if (sameDay(newSiteId).length) return { ok: false, reason: "destination-taken" };
+
+  const lines = materialsUsedOnLog(state.transactions, log);
+  // With no lines there is nothing to divide, so a second log on the day the
+  // log is leaving cannot be robbed of anything.
+  if (lines.length && sameDay(log.siteId).length) return { ok: false, reason: "shared-day" };
+
+  return { ok: true, lines };
+}
+
+/**
+ * Why a job move was refused, in words a foreman can act on.
+ *
+ * Lives next to the rule rather than in the form so that the sentence the Save
+ * button is disabled with and the sentence shown if the state moved underneath
+ * it cannot drift apart. `jobName` is the job the clash is on - the
+ * destination for "destination-taken", the log's current job for "shared-day".
+ */
+export function dailyLogJobMoveRefusal(
+  reason: "shared-day" | "destination-taken",
+  serviceLabel: string,
+  jobName: string,
+  dateLabel: string,
+): string {
+  if (reason === "destination-taken") {
+    return `${jobName} already has a ${serviceLabel} log for ${dateLabel}. Two logs on one job, service and day share a single set of material lines, so each would report the other's materials. Sort that log out first.`;
+  }
+  return `Another ${serviceLabel} log sits on ${jobName} for ${dateLabel}, and the material lines on this log match both of them. There is no way to tell which log's work they were, so they cannot be moved. Remove the duplicate log first.`;
+}
+
+/**
  * The products still worth putting in front of someone.
  *
  * Third time this flag has been read but not honoured: jobs had it, the fleet

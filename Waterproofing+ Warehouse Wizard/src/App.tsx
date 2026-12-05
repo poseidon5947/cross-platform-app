@@ -36,6 +36,7 @@ import {
   deleteRecord,
   deleteTruckFile,
   updateDailyLog,
+  moveDailyLogToJob,
   markLoadInComplete,
   reassignLoadIn,
   deleteLoadInItem,
@@ -103,7 +104,7 @@ import {
 import { mediaUploadSummary, uploadAllMedia, type MediaUploadProgress } from "./domain/mediaUpload";
 import { drainPendingMedia, indexedDbPendingMediaStore, memoryPendingMediaStore, pendingMediaNotice, pendingMediaSupported, savePendingMedia } from "./data/pendingMedia";
 import { passwordProblem } from "./domain/password";
-import { removeDailyLogEntry } from "./domain/business";
+import { dailyLogJobMoveRefusal, planDailyLogJobMove, removeDailyLogEntry } from "./domain/business";
 import { isSupabaseConfigured, supabase } from "./integrations/supabase";
 import type { AppState, Category, DailyLog, ProjectLoadIn, ProjectLoadInItem, MaintenanceRequest, MaintenanceTargetType, Material, MaterialUnit, PointsEvent, Role, ServiceId, Site, TaskFrequency, ToolCondition, ToolItem, Transaction, Truck, TruckLog, TruckTask, TxType, User, OfflineCommand, TruckFile } from "./types";
 
@@ -864,8 +865,34 @@ export function App() {
     editMaintenanceRequest(id, description, deadlineAt).then(invalidateRemote).catch((err: Error) => notify(err.message));
   };
 
+  /**
+   * An edit, and - since Tara's 4 December request - possibly a move to a
+   * different job.
+   *
+   * A job change is not a field change: the material lines are found by job,
+   * service and date, so they have to travel with the log or the move loses
+   * them. The form already refuses the two unsafe shapes of day, and the rule
+   * is checked again here because the form was opened against a snapshot of
+   * the state and someone else may have filed a log on either job since.
+   */
   const editDailyLog = (log: DailyLog) => {
     if (!remoteMode) return notify("This needs the live database.");
+    const before = state.dailyLogs.find((item) => item.id === log.id);
+    if (before && before.siteId !== log.siteId) {
+      const plan = planDailyLogJobMove(state, before, log.siteId);
+      if (!plan.ok) {
+        const clashOn = plan.reason === "destination-taken" ? log.siteId : before.siteId;
+        return notify(dailyLogJobMoveRefusal(plan.reason, serviceName(state, before.serviceId), siteName(state, clashOn), formatDate(before.date)));
+      }
+      const moving = new Set(plan.lines.map((line) => line.id));
+      patchState((current) => ({
+        ...current,
+        dailyLogs: current.dailyLogs.map((item) => (item.id === log.id ? log : item)),
+        transactions: current.transactions.map((tx) => (moving.has(tx.id) ? { ...tx, siteId: log.siteId } : tx)),
+      }), moving.size ? `Moved to ${siteName(state, log.siteId)}, with ${moving.size} material ${moving.size === 1 ? "line" : "lines"}` : `Moved to ${siteName(state, log.siteId)}`);
+      moveDailyLogToJob(log, [...moving]).then(invalidateRemote).catch((err: Error) => notify(err.message));
+      return;
+    }
     patchState((current) => ({
       ...current,
       dailyLogs: current.dailyLogs.map((item) => (item.id === log.id ? log : item)),

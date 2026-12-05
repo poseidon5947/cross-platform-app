@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { categoryLabels, services as seedServices } from "../data/seed";
+import { categoryChoices, categoryLabels, services as seedServices } from "../data/seed";
 import { dailyLogMediaSignedUrl,
   dailyLogMediaSignedUrls, receiptSignedUrl, toolPhotoSignedUrl, truckFileSignedUrl, uploadReceiptPhoto, uploadToolPhoto, uploadTruckFile } from "../data/repo";
 import { isSupabaseConfigured } from "../integrations/supabase";
-import { ALLOWED_MATERIAL_UNITS, batteryState, vehicleServiceDue, canResolveMaintenanceRequests, canSeeEverything, canSeePrices, countedInWarehouse, dailyProgress, formatDate, jobChoices, materialsForService, materialsUsedOnLog, stockedMaterials, inServiceTools, retiredOnly, id, isKmEntryTask, isTaskDone, money, onFleet, roundStep, serviceRequired, stepForMaterialUnit, stockStatus, todayKey, unarchivedJobs } from "../domain/business";
+import { ALLOWED_MATERIAL_UNITS, batteryState, vehicleServiceDue, canResolveMaintenanceRequests, canSeeEverything, canSeePrices, countedInWarehouse, dailyProgress, dailyLogJobMoveRefusal, formatDate, jobChoices, materialsForService, materialsUsedOnLog, planDailyLogJobMove, stockedMaterials, inServiceTools, retiredOnly, id, isKmEntryTask, isTaskDone, money, onFleet, roundStep, serviceRequired, stepForMaterialUnit, stockStatus, todayKey, unarchivedJobs } from "../domain/business";
 import type { AppState, Category, DailyLog, DailyLogMedia, MaintenanceRequest, MaintenanceTargetType, Material, MaterialUnit, Role, ServiceId, Site, TaskFrequency, TaskSection, ToolCondition, ToolItem, Transaction, Truck, TruckLog, TruckTask, TxType, User, TruckFile } from "../types";
-import { BulkToolSheet, canAdmin, canManage, Kpi, Pill, ProgressRing, serviceName, siteName, userName } from "../App";
+import { BulkToolSheet, canManage, Kpi, Pill, ProgressRing, serviceName, siteName, userName } from "../App";
 import type { Tab as AppTab } from "../App";
 
 type Tab = "inventory" | "tremco" | "log" | "tools" | "trucks" | "tasks";
@@ -292,7 +292,7 @@ function Inventory({ state, role, userId, openSheet, saveMaterial, setExactCount
   const list = pool.filter((material) => !material.isTremco && countedInWarehouse(material) && (category === "all" || category === "archived" || category === material.category || (category === "low" && stockStatus(material).key !== "good")) && (!query || `${material.name} ${material.bin}`.toLowerCase().includes(query.toLowerCase())));
   const archivedCount = retiredOnly(state.materials).filter((material) => !material.isTremco).length;
   const categoryLabel = category === "all" ? "All materials" : category === "low" ? "Reorder list" : category === "archived" ? "Archived products" : categoryLabels[category as Category];
-  return <><InventorySegments activeTab="inventory" setTab={setTab} /><div className="inv-actions"><button className="btn line block" onClick={() => printInventoryLog(state, list, categoryLabel)}>Print inventory log</button>{canManage(role) && <button className="btn primary block" onClick={() => openSheet({ title: "Receive stock", content: <ReceiveStockSheet state={state} userId={userId} submitTransactions={submitTransactions} close={() => openSheet(null)} /> })}>Receive stock</button>}{canManage(role) && <button className="btn line block" onClick={() => openSheet({ title: "New material", content: <MaterialForm saveMaterial={saveMaterial} /> })}>Add new material</button>}</div><div className="search"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search material or bin" /></div><div className="chips"><Chip on={category === "all"} onClick={() => setCategory("all")}>All {stockedMaterials(state.materials).filter((material) => !material.isTremco).length}</Chip><Chip on={category === "low"} onClick={() => setCategory("low")}>Reorder</Chip>{Object.entries(categoryLabels).map(([key, label]) => <Chip key={key} on={category === key} onClick={() => setCategory(key)}>{label}</Chip>)}{archivedCount > 0 && <Chip on={category === "archived"} onClick={() => setCategory("archived")}>Archived {archivedCount}</Chip>}</div><section className="card inv-card">{(showAllRows ? list : list.slice(0, 25)).map((material) => <MaterialRow key={material.id} material={material} showPrice={canSeePrices(role)} onClick={() => openSheet({ title: material.name, content: <MaterialDetail material={material} role={role} setExactCount={setExactCount} saveMaterial={saveMaterial} retireRecord={retireRecord} /> })} />)}</section>{list.length > 25 && <button className="btn line block" onClick={() => setShowAllRows((value) => !value)}>{showAllRows ? `Show fewer — ${list.length} products` : `Show all ${list.length} products`}</button>}</>;
+  return <><InventorySegments activeTab="inventory" setTab={setTab} /><div className="inv-actions"><button className="btn line block" onClick={() => printInventoryLog(state, list, categoryLabel)}>Print inventory log</button>{canManage(role) && <button className="btn primary block" onClick={() => openSheet({ title: "Receive stock", content: <ReceiveStockSheet state={state} userId={userId} submitTransactions={submitTransactions} close={() => openSheet(null)} /> })}>Receive stock</button>}{canManage(role) && <button className="btn line block" onClick={() => openSheet({ title: "New material", content: <MaterialForm saveMaterial={saveMaterial} /> })}>Add new material</button>}</div><div className="search"><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search material or bin" /></div><div className="chips"><Chip on={category === "all"} onClick={() => setCategory("all")}>All {stockedMaterials(state.materials).filter((material) => !material.isTremco).length}</Chip><Chip on={category === "low"} onClick={() => setCategory("low")}>Reorder</Chip>{categoryChoices().map((key) => <Chip key={key} on={category === key} onClick={() => setCategory(key)}>{categoryLabels[key]}</Chip>)}{archivedCount > 0 && <Chip on={category === "archived"} onClick={() => setCategory("archived")}>Archived {archivedCount}</Chip>}</div><section className="card inv-card">{(showAllRows ? list : list.slice(0, 25)).map((material) => <MaterialRow key={material.id} material={material} showPrice={canSeePrices(role)} onClick={() => openSheet({ title: material.name, content: <MaterialDetail material={material} role={role} setExactCount={setExactCount} saveMaterial={saveMaterial} retireRecord={retireRecord} /> })} />)}</section>{list.length > 25 && <button className="btn line block" onClick={() => setShowAllRows((value) => !value)}>{showAllRows ? `Show fewer — ${list.length} products` : `Show all ${list.length} products`}</button>}</>;
 }
 
 function Tremco({ state, role, userId, openSheet, saveMaterial, setExactCount, setTab, submitTransactions, retireRecord }: { state: AppState; role: Role; userId: string; submitTransactions: (txs: Omit<Transaction, "id" | "ts">[], chosenDate?: string) => void; openSheet: (sheet: { title: string; content: React.ReactNode } | null) => void; saveMaterial: (material: Material, includeQty?: boolean) => void; setExactCount: (material: Material, qty: number) => void; setTab: (tab: AppTab) => void; retireRecord?: RetireRecord }) {
@@ -347,24 +347,46 @@ export function AllDailyLogPhotos({ state }: { state: AppState }) {
   </>;
 }
 
-/** Correcting a log that was filed wrong - fields only, never the points. */
-export function DailyLogEditForm({ state, log, editDailyLog, close }: { state: AppState; log: DailyLog; editDailyLog: (log: DailyLog) => void; close: () => void }) {
+/** Correcting a log that was filed wrong - fields and the job, never the points. */
+export function DailyLogEditForm({ state, log, role, editDailyLog, close }: { state: AppState; log: DailyLog; role: Role; editDailyLog: (log: DailyLog) => void; close: () => void }) {
   const [draft, setDraft] = useState<DailyLog>(log);
   const set = <K extends keyof DailyLog>(key: K, value: DailyLog[K]) => setDraft((current) => ({ ...current, [key]: value }));
-  const canSave = Boolean(draft.siteId && draft.workCompleted.trim() && draft.toDoNextTime.trim() && draft.completedByUserId);
   const activeUsers = state.users.filter((item) => item.status !== "Inactive");
+
+  /* The job is editable, by a manager, as of Tara's 4 December request - she
+     picked the wrong one and had no way back, because deleting the log was
+     not an option either ("product inventory is affected"). It is a manager's
+     to change and nobody else's: below manager, guard_daily_log_edits pins
+     site_id in the database, so offering crew a dropdown would hand them a
+     control that silently does nothing.
+
+     Date and service stay fixed. They have the same no-foreign-key problem
+     and nobody has asked for them, so they keep the old explanation rather
+     than acquiring an untested second path through the same risk. */
+  const moving = draft.siteId !== log.siteId;
+  const plan = moving ? planDailyLogJobMove(state, log, draft.siteId) : null;
+  const refusal = plan && !plan.ok
+    ? dailyLogJobMoveRefusal(plan.reason, serviceName(state, log.serviceId), siteName(state, plan.reason === "destination-taken" ? draft.siteId : log.siteId), formatDate(log.date))
+    : null;
+  const linesHere = materialsUsedOnLog(state.transactions, log).length;
+  const canSave = Boolean(draft.siteId && draft.workCompleted.trim() && draft.toDoNextTime.trim() && draft.completedByUserId) && !refusal;
+
   return <>
-    {/* Date, job and service are shown but not editable, and that is on
-        purpose. The material lines have no foreign key to this log - they are
-        found by job, service and date (materialsUsedOnLog) - so changing any
-        of the three silently orphans them, and 81 of the 129 logs in
-        production have lines attached. The log would then read "no material
-        lines were recorded", which is the very complaint this screen was
-        built to answer. Moving the lines too is an inventory change and needs
-        doing deliberately, not as a side effect of fixing a typo. */}
-    <label className="fld">Date, job and service</label>
-    <p style={{ margin: "0 0 4px" }}>{formatDate(draft.date)} · {siteName(state, draft.siteId)} · {serviceName(state, draft.serviceId)}</p>
-    <p className="tiny muted">These stay fixed. The materials recorded on this log are found by job, service and date, so changing one here would lose them. To move a log to another job or day, delete it and enter it again.</p>
+    <label className="fld">Date and service</label>
+    <p style={{ margin: "0 0 4px" }}>{formatDate(draft.date)} · {serviceName(state, draft.serviceId)}</p>
+    <p className="tiny muted">These stay fixed. The materials recorded on this log are found by job, service and date, so changing one of these would lose them. To move a log to another day, delete it and enter it again.</p>
+    <label className="fld">Job</label>
+    {canManage(role)
+      ? <select className="in" value={draft.siteId} onChange={(event) => set("siteId", event.target.value)}>
+          {jobChoices(state.sites, draft.siteId).map((site) => <option key={site.id} value={site.id}>{site.name}</option>)}
+        </select>
+      : <p style={{ margin: "0 0 4px" }}>{siteName(state, draft.siteId)}</p>}
+    {!canManage(role) && <p className="tiny muted">Only a manager can move a log to another job, because the materials recorded on it have to move with it.</p>}
+    {/* Said out loud, with the count, because this is an inventory change: the
+        cost of these lines leaves one customer's job and lands on another's,
+        and the CFO reconciles job costs from them. */}
+    {moving && !refusal && <p className="tiny muted">Saving moves this log to {siteName(state, draft.siteId)}{linesHere ? `, and the ${linesHere} material ${linesHere === 1 ? "line" : "lines"} recorded on it move too - the quantities do not change, but they will be costed to the new job` : ". No material lines were recorded on it"}.</p>}
+    {refusal && <p className="tiny error">{refusal}</p>}
     <label className="fld">Completed by</label>
     <select className="in" value={draft.completedByUserId} onChange={(event) => set("completedByUserId", event.target.value)}>
       {activeUsers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -454,17 +476,17 @@ export function DailyLogDetail({ state, log, role, userId, editDailyLog, removeD
         <p className="tiny muted">For photos that did not go up with the log. Stay on this screen until the banner at the top clears.</p>
       </div>}
     </section>
-    {(canEditThisLog || (removeDailyLog && canAdmin(role))) && <section className="card">
-      {canEditThisLog && openSheet && editDailyLog && <button className="btn line block" onClick={() => openSheet({ title: `Edit — ${siteName(state, log.siteId)}`, content: <DailyLogEditForm state={state} log={log} editDailyLog={editDailyLog} close={() => openSheet(null)} /> })}>Edit this log</button>}
+    {(canEditThisLog || (removeDailyLog && canManage(role))) && <section className="card">
+      {canEditThisLog && openSheet && editDailyLog && <button className="btn line block" onClick={() => openSheet({ title: `Edit — ${siteName(state, log.siteId)}`, content: <DailyLogEditForm state={state} log={log} role={role} editDailyLog={editDailyLog} close={() => openSheet(null)} /> })}>Edit this log</button>}
       {/* Crew edit their own entry and nobody else’s (Tara, 27 Nov). The same
           rule is enforced in the database by "crew updates own daily logs",
           so hiding the button is a courtesy, not the control. */}
       {canEditThisLog && !canManage(role) && <p className="tiny muted">You can correct your own log. The date, job and service stay as they are — ask a manager if one of those is wrong.</p>}
-      {removeDailyLog && canAdmin(role) && !confirming && <button className="btn line block" onClick={() => setConfirming(true)}>Delete this log</button>}
+      {removeDailyLog && canManage(role) && !confirming && <button className="btn line block" onClick={() => setConfirming(true)}>Delete this log</button>}
       {/* The photo count is spelled out because deleting the row takes its
           media with it - daily_log_media cascades - and that is not obvious
           from a button that only says Delete. */}
-      {removeDailyLog && canAdmin(role) && confirming && <>
+      {removeDailyLog && canManage(role) && confirming && <>
         <p className="tiny muted">Deleting removes the entry and takes back the 5 points it earned{media.length ? `, and deletes ${media.length} ${media.length === 1 ? "photo" : "photos"} attached to it` : ""}. This cannot be undone.</p>
         <button className="btn line block" onClick={() => { removeDailyLog(log.id); openSheet?.(null); }}>Yes, delete this log</button>
         <button className="btn line block" onClick={() => setConfirming(false)}>Keep it</button>
@@ -1014,7 +1036,7 @@ function MaterialForm({ material, saveMaterial }: { material?: Material; saveMat
   const [draft, setDraft] = useState<Material>(material ?? { id: crypto.randomUUID(), name: "", category: "waterproofing", unit: "Unit", step: 0.25, pack: "", unitsPerPallet: 0, cost: 0, strictTracking: true, qty: 0, reorderPoint: 1, bin: "" });
   const set = <K extends keyof Material>(key: K, value: Material[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const setUnit = (unit: MaterialUnit) => setDraft((current) => ({ ...current, unit, step: stepForMaterialUnit(unit) }));
-  return <div className="form-stack"><label className="fld">Name</label><input className="in" value={draft.name} onChange={(event) => set("name", event.target.value)} /><div className="row2"><div><label className="fld">Category</label><select className="in" value={draft.category} onChange={(event) => set("category", event.target.value as Category)}>{Object.entries(categoryLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></div><div><label className="fld">Used on which services</label><div className="chips">{seedServices.map((service) => <Chip key={service.id} on={draft.serviceIds?.includes(service.id) ?? false} onClick={() => set("serviceIds", draft.serviceIds?.includes(service.id) ? draft.serviceIds.filter((item) => item !== service.id) : [...(draft.serviceIds ?? []), service.id])}>{service.name}</Chip>)}</div><p className="tiny muted">Leave all unticked and it shows on every service&rsquo;s daily log.</p></div><div><label className="fld">Locked unit</label><select className="in" value={draft.unit} onChange={(event) => setUnit(event.target.value as MaterialUnit)}>{ALLOWED_MATERIAL_UNITS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></div></div><div className="row2"><div><label className="fld">Counts in steps of</label><select className="in" value={String(draft.step)} onChange={(event) => set("step", Number(event.target.value))}>{[0.25, 0.5, 1, 5, 10, 25, 50, 100].map((option) => <option key={option} value={String(option)}>{option}</option>)}</select><p className="tiny muted">How much one tap of + or &minus; moves. Tens suit shot and pins; quarters suit drums and rolls.</p></div><div><label className="fld">Bin</label><input className="in" value={draft.bin} onChange={(event) => set("bin", event.target.value)} /></div></div><label className="fld">Pack note</label><input className="in" value={draft.pack} onChange={(event) => set("pack", event.target.value)} /><div className="row2"><NumberField label="Units/pallet" value={draft.unitsPerPallet} setValue={(value) => set("unitsPerPallet", value)} /><NumberField label="Cost" value={draft.cost} setValue={(value) => set("cost", value)} step={0.01} /></div><div className="row2"><NumberField label="On hand" value={draft.qty} setValue={(value) => set("qty", value)} step={draft.step} /><NumberField label="Reorder" value={draft.reorderPoint} setValue={(value) => set("reorderPoint", value)} step={draft.step} /></div><button className="btn primary block" onClick={() => saveMaterial(draft)}>Save material</button></div>;
+  return <div className="form-stack"><label className="fld">Name</label><input className="in" value={draft.name} onChange={(event) => set("name", event.target.value)} /><div className="row2"><div><label className="fld">Category</label><select className="in" value={draft.category} onChange={(event) => set("category", event.target.value as Category)}>{categoryChoices(draft.category).map((key) => <option key={key} value={key}>{categoryLabels[key]}</option>)}</select></div><div><label className="fld">Used on which services</label><div className="chips">{seedServices.map((service) => <Chip key={service.id} on={draft.serviceIds?.includes(service.id) ?? false} onClick={() => set("serviceIds", draft.serviceIds?.includes(service.id) ? draft.serviceIds.filter((item) => item !== service.id) : [...(draft.serviceIds ?? []), service.id])}>{service.name}</Chip>)}</div><p className="tiny muted">Leave all unticked and it shows on every service&rsquo;s daily log.</p></div><div><label className="fld">Locked unit</label><select className="in" value={draft.unit} onChange={(event) => setUnit(event.target.value as MaterialUnit)}>{ALLOWED_MATERIAL_UNITS.map((unit) => <option key={unit} value={unit}>{unit}</option>)}</select></div></div><div className="row2"><div><label className="fld">Counts in steps of</label><select className="in" value={String(draft.step)} onChange={(event) => set("step", Number(event.target.value))}>{[0.25, 0.5, 1, 5, 10, 25, 50, 100].map((option) => <option key={option} value={String(option)}>{option}</option>)}</select><p className="tiny muted">How much one tap of + or &minus; moves. Tens suit shot and pins; quarters suit drums and rolls.</p></div><div><label className="fld">Bin</label><input className="in" value={draft.bin} onChange={(event) => set("bin", event.target.value)} /></div></div><label className="fld">Pack note</label><input className="in" value={draft.pack} onChange={(event) => set("pack", event.target.value)} /><div className="row2"><NumberField label="Units/pallet" value={draft.unitsPerPallet} setValue={(value) => set("unitsPerPallet", value)} /><NumberField label="Cost" value={draft.cost} setValue={(value) => set("cost", value)} step={0.01} /></div><div className="row2"><NumberField label="On hand" value={draft.qty} setValue={(value) => set("qty", value)} step={draft.step} /><NumberField label="Reorder" value={draft.reorderPoint} setValue={(value) => set("reorderPoint", value)} step={draft.step} /></div><button className="btn primary block" onClick={() => saveMaterial(draft)}>Save material</button></div>;
 }
 
 function ToolSheet({ state, role, userId, tool, saveTool, retireRecord }: { state: AppState; role: Role; userId: string; tool: ToolItem; saveTool: (tool: ToolItem, message?: string) => void; retireRecord?: RetireRecord }) {

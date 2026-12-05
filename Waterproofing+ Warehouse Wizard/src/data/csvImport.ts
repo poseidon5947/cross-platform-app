@@ -7,8 +7,14 @@ const categoryAliases: Record<string, Category> = {
   tanking: "waterproofing",
   conventional: "waterproofing",
   blindside: "waterproofing",
-  drainage: "drainage",
-  "drainage & protection": "drainage",
+  // Drainage, Termination & Fasteners and Shop were retired from the chips on
+  // 3 December. The aliases stay, pointed at where the live catalogue already
+  // files those products, so a re-import of her workbook does not start
+  // skipping rows with "Unknown category". All 12 drain products and the
+  // termination bar are Waterproofing; the rags and garbage bags that used to
+  // sit in Shop are Consumables.
+  drainage: "waterproofing",
+  "drainage & protection": "waterproofing",
   caulking: "caulking",
   "caulking & sealants": "caulking",
   insulation: "insulation",
@@ -16,12 +22,12 @@ const categoryAliases: Record<string, Category> = {
   injection: "crack_injection",
   "traffic coatings": "traffic_coatings",
   traffic: "traffic_coatings",
-  "termination & fasteners": "termination_fasteners",
-  fasteners: "termination_fasteners",
+  "termination & fasteners": "waterproofing",
+  fasteners: "waterproofing",
   consumables: "consumables",
   "consumables & prep": "consumables",
   ppe: "ppe",
-  shop: "shop",
+  shop: "consumables",
 };
 
 function normalize(value: string) {

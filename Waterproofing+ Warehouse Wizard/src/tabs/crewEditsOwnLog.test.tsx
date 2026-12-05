@@ -20,9 +20,10 @@
  *    downloaded every row - the app filtered them out on the client and
  *    showed the last five. These tests pin that the filter is gone.
  *
- * Delete is deliberately unchanged and stays with admins. It is not just the
- * policy: deleting reverses the 5 points through award-points, whose
- * manual_adjust kind is admin-only and answers anyone else with 403.
+ * Delete stayed with admins on 27 November. Tara reversed that on 1 December
+ * - "Managers can delete a log" - and the delete tests below moved with it.
+ * See src/data/managerDeletesLog.test.ts for the half that actually blocked
+ * it, which was never the button: the points reversal.
  */
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
 import { act } from "react";
@@ -104,18 +105,35 @@ describe("who may edit a daily log", () => {
   });
 });
 
-describe("delete is untouched", () => {
+describe("who may delete a daily log", () => {
+  const manager = { id: "u9", name: "Manager", role: "manager" } as unknown as User;
+
   it("is still offered to an admin", () => {
     expect(openLog(jesseLog, david)).toContain("Delete this log");
   });
 
+  it("is offered to a manager (Tara, 1 December)", () => {
+    expect(openLog(jesseLog, manager)).toContain("Delete this log");
+  });
+
   it("is not offered to the crew member who filed the log", () => {
+    // Crew correct their own entry; they do not remove it. An edit is what
+    // was wanted almost every time a deletion was asked for.
     expect(openLog(jesseLog, jesse)).not.toContain("Delete this log");
   });
 
-  it("is not offered to a manager, whose points reversal would 403", () => {
-    const manager = { id: "u9", name: "Manager", role: "manager" } as unknown as User;
-    expect(openLog(jesseLog, manager)).not.toContain("Delete this log");
+  it("is not offered to crew on somebody else's log either", () => {
+    expect(openLog(bobbyLog, jesse)).not.toContain("Delete this log");
+  });
+
+  it("warns a manager what else goes with it before they confirm", () => {
+    // The 5 points and the photos are the part nobody expects from a button
+    // that only says Delete, and a manager has not had this button before.
+    openLog(jesseLog, manager);
+    const button = [...host.querySelectorAll("button")].find((node) => (node.textContent ?? "").trim() === "Delete this log");
+    act(() => { button!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    expect(host.textContent).toContain("takes back the 5 points");
+    expect(host.textContent).toContain("cannot be undone");
   });
 });
 
